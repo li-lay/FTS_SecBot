@@ -86,6 +86,14 @@ def _is_owner(update: Update) -> bool:
     return user is not None and user.id == OWNER_ID
 
 
+def _is_allowed_chat(update: Update) -> bool:
+    chat = update.effective_chat
+    if chat.type == "private":
+        return True
+    allowed = get_allowed_groups()
+    return chat.id in allowed or _is_owner(update)
+
+
 async def _is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     chat = update.effective_chat
     user = update.effective_user
@@ -225,12 +233,16 @@ async def scan_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def cmd_ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed_chat(update):
+        return
     chat = update.effective_chat
     logger.info("Ping from user %s in %s (%d)", _user_label(update), _chat_label(chat), chat.id)
     await update.message.reply_text("ប្រព័ន្ធដំណើរការ")
 
 
 async def cmd_block(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed_chat(update):
+        return
     chat = update.effective_chat
     chat_id = chat.id
     user = update.effective_user
@@ -263,6 +275,8 @@ async def cmd_block(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_unblock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed_chat(update):
+        return
     chat = update.effective_chat
     chat_id = chat.id
     user = update.effective_user
@@ -295,6 +309,8 @@ async def cmd_unblock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 async def cmd_listblocked(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed_chat(update):
+        return
     chat_id = update.effective_chat.id
     settings = get_chat_settings(chat_id)
     unblocked: list[str] = settings.get("unblocked", [])
@@ -327,6 +343,8 @@ async def cmd_listblocked(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 async def cmd_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed_chat(update):
+        return
     chat = update.effective_chat
     user = update.effective_user
     lines = [
@@ -341,6 +359,8 @@ async def cmd_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_allowgroup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed_chat(update):
+        return
     if not _is_owner(update):
         logger.warning(
             "Non-owner %s attempted /allowgroup in %s (%d)",
@@ -376,6 +396,8 @@ async def cmd_allowgroup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 async def cmd_removegroup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed_chat(update):
+        return
     if not _is_owner(update):
         logger.warning(
             "Non-owner %s attempted /removegroup in %s (%d)",
@@ -411,6 +433,8 @@ async def cmd_removegroup(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 async def cmd_listgroups(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed_chat(update):
+        return
     if not _is_owner(update):
         await update.message.reply_text("មានតែម្ចាស់ប្រព័ន្ធទេដែលអាចប្រើពាក្យបញ្ជានេះបាន។")
         return
