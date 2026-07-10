@@ -8,6 +8,7 @@ from bot.handlers import (
     cmd_allowgroup,
     cmd_block,
     cmd_id,
+    cmd_checklink,
     cmd_listblocked,
     cmd_listgroups,
     cmd_ping,
@@ -69,6 +70,7 @@ def main() -> None:
     app.add_handler(CommandHandler("allowgroup", cmd_allowgroup))
     app.add_handler(CommandHandler("removegroup", cmd_removegroup))
     app.add_handler(CommandHandler("listgroups", cmd_listgroups))
+    app.add_handler(CommandHandler("checklink", cmd_checklink))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, scan_message))
 
     app.add_error_handler(error_handler)

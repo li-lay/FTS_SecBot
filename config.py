@@ -18,3 +18,5 @@ _raw = os.getenv("MALICIOUS_EXTENSIONS", "")
 CUSTOM_EXTENSIONS: set[str] = {
     ext.strip().lower() for ext in _raw.split(",") if ext.strip()
 } if _raw else set()
+
+GOOGLE_SAFE_BROWSING_API_KEY = os.getenv("GOOGLE_SAFE_BROWSING_API_KEY", "")

@@ -1,13 +1,15 @@
 import logging
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
-from telegram import Chat, ChatMember, MessageEntity, Update
+from telegram import Chat, ChatMember, Message, MessageEntity, Update
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from bot.constants import COMPOUND_EXTENSIONS, DEFAULT_BLOCKED_EXTENSIONS
+from bot.safe_browsing import check_urls
 from bot.storage import (
     add_allowed_group,
     add_blocked,
@@ -16,7 +18,18 @@ from bot.storage import (
     get_chat_settings,
     remove_allowed_group,
 )
-from config import CUSTOM_EXTENSIONS, OWNER_ID
+from config import CUSTOM_EXTENSIONS, GOOGLE_SAFE_BROWSING_API_KEY, OWNER_ID
+
+_URL_RE = re.compile(r"https?://[^\s<>\"{}|\\^`\[\]]+")
+
+
+def _entity_text(text: str, entity: MessageEntity) -> str | None:
+    utf16 = text.encode("utf-16-le")
+    start = entity.offset * 2
+    end = start + entity.length * 2
+    if start < 0 or end > len(utf16):
+        return None
+    return utf16[start:end].decode("utf-16-le")
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +56,56 @@ def _url_extension(url: str) -> str | None:
             return compound
     suffix = Path(path).suffix
     return suffix if suffix else None
+
+
+def _collect_urls(message: Message) -> list[str]:
+    urls: dict[str, None] = {}
+
+    for entity in list(message.entities or []) + list(message.caption_entities or []):
+        if entity.type == MessageEntity.TEXT_LINK and entity.url:
+            urls[entity.url] = None
+        elif entity.type == MessageEntity.URL:
+            text = message.text or message.caption or ""
+            extracted = _entity_text(text, entity)
+            if extracted:
+                urls[extracted] = None
+
+    for text in (message.text, message.caption):
+        if text:
+            for match in _URL_RE.finditer(text):
+                urls[match.group(0)] = None
+
+    return list(urls.keys())
+
+
+_THREAT_KHMER: dict[str, str] = {
+    "MALWARE": "មេរោគ",
+    "SOCIAL_ENGINEERING": "បន្លំ",
+    "UNWANTED_SOFTWARE": "កម្មវិធីមិនចង់បាន",
+    "POTENTIALLY_HARMFUL_APPLICATION": "កម្មវិធីគ្រោះថ្នាក់",
+}
+
+
+async def _handle_unsafe_urls(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    unsafe: dict[str, list[str]],
+) -> None:
+    if not unsafe:
+        return
+
+    lines = [
+        "ការព្រមាន៖ បានរកឃើញតំណភ្ជាប់គួរឲ្យសង្ស័យ \\(ព័ត៌មានពី Google\\)",
+        "",
+    ]
+    for url, threat_types in unsafe.items():
+        lines.append(f"• `{_escape_md(url)}` — មេរោគ ឬ link បោកប្រាស់")
+
+    message = update.effective_message
+    if message:
+        await message.reply_text(
+            "\n".join(lines), parse_mode=ParseMode.MARKDOWN_V2,
+        )
 
 
 def _normalize_extension(raw: str) -> str:
@@ -202,34 +265,34 @@ async def scan_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                     await _handle_violation(update, context, file_name, ext)
                     return
 
-    entities = message.entities or message.caption_entities
-    if entities:
-        for entity in entities:
-            if entity.type == MessageEntity.TEXT_LINK:
-                url = entity.url
-                if url:
-                    ext = _url_extension(url)
-                    if ext and ext in blocked:
-                        logger.warning(
-                            "Detected URL %s (%s) from user %s in %s (%d)",
-                            url, ext, user_id,
-                            _chat_label(chat), chat_id,
-                        )
-                        await _handle_violation(update, context, url, ext)
-                        return
-            elif entity.type == MessageEntity.URL:
-                text = message.text or message.caption or ""
-                url = entity.extract_from(text)
-                if url:
-                    ext = _url_extension(url)
-                    if ext and ext in blocked:
-                        logger.warning(
-                            "Detected URL %s (%s) from user %s in %s (%d)",
-                            url, ext, user_id,
-                            _chat_label(chat), chat_id,
-                        )
-                        await _handle_violation(update, context, url, ext)
-                        return
+    urls = _collect_urls(message)
+    if urls:
+        logger.info("Collected %d URL(s) to scan", len(urls))
+    for url in urls:
+        ext = _url_extension(url)
+        if ext and ext in blocked:
+            logger.warning(
+                "Detected URL %s (%s) from user %s in %s (%d)",
+                url, ext, user_id,
+                _chat_label(chat), chat_id,
+            )
+            await _handle_violation(update, context, url, ext)
+            return
+
+    if urls and GOOGLE_SAFE_BROWSING_API_KEY:
+        unsafe = await check_urls(GOOGLE_SAFE_BROWSING_API_KEY, urls)
+        if unsafe:
+            logger.warning(
+                "Safe Browsing flagged %d URL(s) from user %s in %s (%d): %s",
+                len(unsafe), user_id, _chat_label(chat), chat_id,
+                ", ".join(unsafe.keys()),
+            )
+            await _handle_unsafe_urls(update, context, unsafe)
+        else:
+            logger.info(
+                "Safe Browsing: all %d URL(s) clean from user %s in %s (%d)",
+                len(urls), user_id, _chat_label(chat), chat_id,
+            )
 
 
 async def cmd_ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -450,3 +513,38 @@ async def cmd_listgroups(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await update.message.reply_text(
         "\n".join(lines), parse_mode=ParseMode.MARKDOWN_V2,
     )
+
+
+async def cmd_checklink(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed_chat(update):
+        return
+    if not _is_owner(update):
+        await update.message.reply_text("មានតែម្ចាស់ប្រព័ន្ធទេដែលអាចប្រើពាក្យបញ្ជានេះបាន។")
+        return
+
+    if not GOOGLE_SAFE_BROWSING_API_KEY:
+        await update.message.reply_text("Safe Browsing API key មិនត្រូវបានកំណត់រចនាសម្ព័ន្ធទេ។")
+        return
+
+    if not context.args:
+        await update.message.reply_text(
+            "របៀបប្រើ៖ `/checklink <url>`",
+            parse_mode=ParseMode.MARKDOWN_V2,
+        )
+        return
+
+    url = context.args[0]
+    logger.info("checklink: checking %s", url)
+
+    result = await check_urls(GOOGLE_SAFE_BROWSING_API_KEY, [url])
+    if result:
+        threats = result.get(url, [])
+        await update.message.reply_text(
+            f"⚠️ `{_escape_md(url)}` ត្រូវបានដាក់ទង់៖ {', '.join(threats)}",
+            parse_mode=ParseMode.MARKDOWN_V2,
+        )
+    else:
+        await update.message.reply_text(
+            f"✅ `{_escape_md(url)}` គឺស្អាត \\(មិនត្រូវបានដាក់ទង់\\)",
+            parse_mode=ParseMode.MARKDOWN_V2,
+        )
